@@ -9,7 +9,7 @@
   /* Shown in Settings, so it is possible to tell from the phone which build is
      running. Bump it when releasing, and tag the commit to match. The cache
      name in sw.js is a separate thing: that only tells the phone to refetch. */
-  var APP_VERSION = '1.19.0';
+  var APP_VERSION = '1.20.0';
 
   var FAV_KEY = 'signcards.favourites.v1';
   var SET_KEY = 'signcards.settings.v1';
@@ -1464,9 +1464,26 @@
      without limit. The page knows which videos belong to the deck. */
 
   var VIDEO_CACHE = 'signcards-video-v1';
-  var FILL_GAP = 450;          // ms between fetches while filling the backlog
-  var filling = false;         // a backlog run is in progress
+  /* A trickle, not a download.
+
+     The first version fetched the whole deck as fast as it politely could -
+     about 1,170 signs in ten minutes - and signbsl's Cloudflare treated that
+     as a scraper and started returning a challenge page to the phone's
+     address instead of videos. Signs already stored kept working; every word
+     not yet stored stopped loading, for hours.
+
+     Bandwidth was never the problem: 140 MB is three weeks of ordinary
+     practice. The count is the problem. So: fifty signs in a session at most,
+     several seconds apart, and only while the app is actually on screen. That
+     is the shape of somebody browsing. The deck fills over a few weeks instead
+     of one sitting, and nobody notices. */
+  var TRICKLE_CAP = 50;        // signs fetched per time the app is opened
+  var TRICKLE_GAP = 4000;      // ms between them
+  var TRICKLE_WAIT = 8000;     // ms before starting, so it never races the first paint
+  var filling = false;         // a run is in progress
   var stopFill = false;        // ...and has been asked to stop
+  var fetchedThisSession = 0;
+  var refused = false;         // a stored sign would not decode: we are being turned away
 
   function mb(n) { return (n / 1048576).toFixed(0) + ' MB'; }
 
@@ -1518,30 +1535,71 @@
     storeVideo(videoUrl(u));
   }
 
+  /* An opaque response cannot be read, so there is no status to check and a
+     challenge page stores as happily as a video. What can be done is ask the
+     browser to decode what was just stored. A video decodes; an HTML page
+     refusing us does not. That is the only honest way to tell the difference,
+     and without it the phone quietly fills with signs that will never play. */
+  function decodes(src) {
+    return new Promise(function (done) {
+      var v = document.createElement('video');
+      var finish = function (ok) {
+        clearTimeout(timer);
+        v.removeAttribute('src');
+        v.load();
+        if (v.parentNode) v.parentNode.removeChild(v);
+        done(ok);
+      };
+      var timer = setTimeout(function () { finish(false); }, 8000);
+      v.muted = true;
+      v.preload = 'metadata';
+      v.style.cssText = 'position:absolute;width:1px;height:1px;opacity:0;pointer-events:none';
+      v.addEventListener('loadedmetadata', function () { finish(true); });
+      v.addEventListener('error', function () { finish(false); });
+      document.body.appendChild(v);
+      v.src = src;
+    });
+  }
+
   function fillBacklog() {
-    if (filling) return;
+    if (filling || refused) return;
     filling = true; stopFill = false;
-    var list = deckVideos(), i = 0, added = 0;
+    var list = deckVideos(), i = 0;
 
     function step() {
-      if (stopFill || i >= list.length) {
+      if (stopFill || refused || i >= list.length || fetchedThisSession >= TRICKLE_CAP) {
         filling = false;
         showOffline();
         return;
       }
+      /* Only while somebody is looking at it. A backgrounded app firing
+         requests on a timer is exactly the pattern that got us turned away. */
+      if (document.visibilityState !== 'visible') {
+        setTimeout(step, TRICKLE_GAP);
+        return;
+      }
       var src = list[i++];
       storeVideo(src).then(function (wasNew) {
-        if (wasNew) added++;
-        showOffline(i, list.length);
-        /* Paced. tools/crawl.py settled on two workers at 0.35s for this same
-           host and called it deliberately polite; one request at a time with a
-           longer gap is gentler still, and the whole deck is 140 MB - about
-           three weeks of ordinary practice, after which it stops asking them
-           for anything at all. */
-        setTimeout(step, wasNew ? FILL_GAP : 0);
+        if (!wasNew) { step(); return; }        // already held: no request was made
+        fetchedThisSession++;
+        return decodes(src).then(function (ok) {
+          if (!ok) {
+            /* Not a video. Throw it away rather than leave a sign that can
+               never play, and stop asking until the app is opened again. */
+            refused = true;
+            return videoCache().then(function (c) { return c.delete(src); });
+          }
+          showOffline(fetchedThisSession, Math.min(list.length, TRICKLE_CAP));
+        });
+      }).then(function () {
+        setTimeout(step, TRICKLE_GAP);
+      }).catch(function () {
+        refused = true;
+        filling = false;
+        showOffline();
       });
     }
-    step();
+    setTimeout(step, TRICKLE_WAIT);
   }
 
   function showOffline(done, total) {
@@ -1549,13 +1607,23 @@
     if (!note) return;
 
     note.textContent = settings.offline
-      ? 'On. Signs are kept as they play, and your deck is being gathered in the background.'
+      ? 'On. Signs are kept as they play, and a few more are gathered each time you '
+        + 'open the app. The deck fills over a few weeks rather than in one go, which '
+        + 'is gentler on signbsl’s servers.'
       : 'Off. Signs play from signbsl’s servers, so they need a connection. Turn this on '
         + 'and your deck’s signs are kept here, so practice works without one.';
 
+    if (refused) {
+      store.textContent = 'Paused — signbsl is not serving videos to this connection at the '
+        + 'moment. What is already stored still plays. It will try again next time you open '
+        + 'the app.';
+      clear.hidden = false;
+      return;
+    }
+
     if (filling && total) {
-      store.textContent = 'Fetching — ' + done.toLocaleString() + ' of '
-        + total.toLocaleString() + '.';
+      store.textContent = 'Gathering — ' + done.toLocaleString() + ' of '
+        + total.toLocaleString() + ' this session.';
       clear.hidden = true;
       return;
     }
