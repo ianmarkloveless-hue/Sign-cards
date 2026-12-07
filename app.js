@@ -9,7 +9,7 @@
   /* Shown in Settings, so it is possible to tell from the phone which build is
      running. Bump it when releasing, and tag the commit to match. The cache
      name in sw.js is a separate thing: that only tells the phone to refetch. */
-  var APP_VERSION = '1.18.0';
+  var APP_VERSION = '1.19.0';
 
   var FAV_KEY = 'signcards.favourites.v1';
   var SET_KEY = 'signcards.settings.v1';
@@ -44,7 +44,7 @@
   var words = null;          // baseWords, then whatever the class has added
   var shards = {};           // letter -> {slug: entry}
   var favs = load(FAV_KEY, {});
-  var settings = load(SET_KEY, { mode: 'productive', starterLoaded: false, lessonDay: 1 });
+  var settings = load(SET_KEY, { mode: 'productive', starterLoaded: false, lessonDay: 1, offline: false });
 
   var current = null;        // card being practised
   var lastId = null;
@@ -564,6 +564,9 @@
 
     var made = makeVideo(vid.u, false);
     var video = made.video;
+    /* Starred clips only. Watching the dictionary should not quietly fill the
+       phone with signs that are not in the deck. */
+    video.addEventListener('ended', function () { if (favs[id]) keepAfterPlay(vid.u); });
     wrap.appendChild(made.wrap);
 
     var bar = document.createElement('div');
@@ -1090,7 +1093,11 @@
       var clip = document.createElement('div');
       clip.className = 'clip';
       clip.style.width = '100%';
-      clip.appendChild(makeVideo(card.u, autoplay).wrap);
+      var made = makeVideo(card.u, autoplay);
+      /* It has played, so the browser already holds it and keeping a copy
+         costs almost nothing. Only deck cards reach here. */
+      made.video.addEventListener('ended', function () { keepAfterPlay(card.u); });
+      clip.appendChild(made.wrap);
       prompt.appendChild(clip);
     };
 
@@ -1439,99 +1446,168 @@
     });
   })();
 
-  /* ---------------- what the phone is willing to keep ----------------
+  /* ---------------- keeping the signs on the phone ----------------
 
-     The app and the dictionary are cached and work without a connection. The
-     signs do not, because they are served from signbsl and that host sends no
-     CORS header, so the only way to fetch one is opaquely - bytes that can be
-     stored but never read.
+     The app and the dictionary are already cached. The signs are not: they
+     come from signbsl, which sends no CORS header, so the only way to fetch
+     one is opaquely - bytes that can be stored but never read.
 
-     Browsers hide the size of a response they cannot inspect by padding it in
-     the quota. Measured in Chromium, a 96 KB clip was charged 14 MB, which is
-     146 times its weight and would turn a 1,200-card deck into something near
-     20 GB. Whether WebKit does the same is the question this answers, and it
-     has to be asked on the phone itself: nothing here can speak for iOS. */
+     Whether that is affordable turned on how the phone counts a response it
+     cannot inspect. Chromium charges 146 times the weight of one, which would
+     make a deck of this size about 20 GB. WebKit charges about 1.8 times, so
+     the real figure on the phone this is for is 257 MB against a 36 GB
+     allowance. That is what made this worth building, and it could only be
+     found out by measuring on the phone itself.
 
-  var PROBE = 'signcards-probe';
+     Writes happen here rather than in the service worker on purpose. A worker
+     that cached what it served would hoover up everything browsed in Explore,
+     without limit. The page knows which videos belong to the deck. */
 
-  function mb(n) { return (n / 1048576).toFixed(1) + ' MB'; }
+  var VIDEO_CACHE = 'signcards-video-v1';
+  var FILL_GAP = 450;          // ms between fetches while filling the backlog
+  var filling = false;         // a backlog run is in progress
+  var stopFill = false;        // ...and has been asked to stop
 
-  function showStorage() {
-    var usage = $('#store-usage'), list = $('#store-caches');
-    if (!usage) return;
+  function mb(n) { return (n / 1048576).toFixed(0) + ' MB'; }
 
-    if (!navigator.storage || !navigator.storage.estimate) {
-      usage.textContent = 'This browser will not say how much it allows.';
-    } else {
-      navigator.storage.estimate().then(function (q) {
-        usage.textContent = 'Using ' + mb(q.usage || 0) + ' of about '
-          + mb(q.quota || 0) + ' this browser allows.';
-      }).catch(function () { usage.textContent = 'Could not read the storage figures.'; });
-    }
-
-    if (!window.caches) { list.textContent = ''; return; }
-    caches.keys().then(function (keys) {
-      var mine = keys.filter(function (k) { return k !== PROBE; });
-      return Promise.all(mine.map(function (k) {
-        return caches.open(k).then(function (c) {
-          return c.keys().then(function (reqs) { return k + ' (' + reqs.length + ')'; });
-        });
-      }));
-    }).then(function (parts) {
-      list.textContent = parts.length ? 'Held: ' + parts.join(', ') + '.' : 'Nothing cached yet.';
-    }).catch(function () { list.textContent = ''; });
+  function videoCache() {
+    return window.caches ? caches.open(VIDEO_CACHE) : Promise.reject();
   }
 
-  /* Stores one real sign, reads the quota either side, and throws it away
-     again. A deck video rather than a fixed one, so the answer is about the
-     files this phone would actually be keeping. */
-  function storageTest() {
-    var out = $('#store-test'), btn = $('#btn-store-test');
-    if (!window.caches || !navigator.storage || !navigator.storage.estimate) {
-      out.textContent = 'This browser will not report enough to measure it.';
-      return;
-    }
-    var d = deck();
-    var u = d.length ? d[0].u : 'signstation/apple.mp4';
-    var src = videoUrl(u);
-
-    btn.disabled = true;
-    out.textContent = 'Measuring' + '…';
-    var before = 0, charged = 0;
-
-    navigator.storage.estimate().then(function (q) {
-      before = q.usage || 0;
-      return caches.open(PROBE);
-    }).then(function (c) {
-      /* no-cors because that is the only mode this host permits, and it is
-         the mode any real caching of these files would have to use. */
-      /* The size it really is cannot be had from here: an opaque response
-         hides its headers and gives up an empty body. The quota is the only
-         figure this phone will tell the truth about, which is the point. */
-      return fetch(src, { mode: 'no-cors' }).then(function (res) {
-        return c.put(src, res);
-      });
-    }).then(function () {
-      return new Promise(function (r) { setTimeout(r, 1500); });   // the figure settles late
-    }).then(function () {
-      return navigator.storage.estimate();
-    }).then(function (q) {
-      charged = Math.max(0, (q.usage || 0) - before);
-      var deckSize = deck().length || 1200;
-      out.textContent = 'One sign cost ' + mb(charged) + ' of quota. At that rate '
-        + deckSize.toLocaleString() + ' cards would need about ' + mb(charged * deckSize)
-        + ', against roughly 140 MB of actual video.';
-    }).catch(function (e) {
-      out.textContent = 'The test could not run (' + ((e && e.name) || 'failed') + ').';
-    }).then(function () {
-      return caches.delete(PROBE);          // always, measured or not
-    }).then(function () {
-      btn.disabled = false;
-      showStorage();
+  /* Reading only. caches.open creates what it cannot find, so counting with
+     it would quietly put the store back a moment after it was cleared. */
+  function videoCacheIfAny() {
+    if (!window.caches) return Promise.resolve(null);
+    return caches.keys().then(function (keys) {
+      return keys.indexOf(VIDEO_CACHE) > -1 ? caches.open(VIDEO_CACHE) : null;
     });
   }
 
-  if ($('#btn-store-test')) $('#btn-store-test').addEventListener('click', storageTest);
+  /* Every distinct video the deck needs, lowest box first. Lowest because
+     those are the cards practice reaches most, so an interrupted run still
+     leaves the useful half behind. */
+  function deckVideos() {
+    var seen = Object.create(null), out = [];
+    deck().slice().sort(function (x, y) { return (x.box || 1) - (y.box || 1); })
+      .forEach(function (c) {
+        if (!c.u) return;
+        var src = videoUrl(c.u);
+        if (Object.prototype.hasOwnProperty.call(seen, src)) return;
+        seen[src] = true;
+        out.push(src);
+      });
+    return out;
+  }
+
+  function storeVideo(src) {
+    return videoCache().then(function (c) {
+      return c.match(src).then(function (hit) {
+        if (hit) return false;
+        /* no-cors is the only mode this host allows. */
+        return fetch(src, { mode: 'no-cors' })
+          .then(function (res) { return c.put(src, res); })
+          .then(function () { return true; });
+      });
+    }).catch(function () { return false; });
+  }
+
+  /* Called when a deck video has finished playing. It just played, so it is
+     in the browser's own cache and this second fetch costs next to nothing. */
+  function keepAfterPlay(u) {
+    if (!settings.offline || !u || !window.caches) return;
+    storeVideo(videoUrl(u));
+  }
+
+  function fillBacklog() {
+    if (filling) return;
+    filling = true; stopFill = false;
+    var list = deckVideos(), i = 0, added = 0;
+
+    function step() {
+      if (stopFill || i >= list.length) {
+        filling = false;
+        showOffline();
+        return;
+      }
+      var src = list[i++];
+      storeVideo(src).then(function (wasNew) {
+        if (wasNew) added++;
+        showOffline(i, list.length);
+        /* Paced. tools/crawl.py settled on two workers at 0.35s for this same
+           host and called it deliberately polite; one request at a time with a
+           longer gap is gentler still, and the whole deck is 140 MB - about
+           three weeks of ordinary practice, after which it stops asking them
+           for anything at all. */
+        setTimeout(step, wasNew ? FILL_GAP : 0);
+      });
+    }
+    step();
+  }
+
+  function showOffline(done, total) {
+    var note = $('#offline-note'), store = $('#offline-store'), clear = $('#btn-offline-clear');
+    if (!note) return;
+
+    note.textContent = settings.offline
+      ? 'On. Signs are kept as they play, and your deck is being gathered in the background.'
+      : 'Off. Signs play from signbsl’s servers, so they need a connection. Turn this on '
+        + 'and your deck’s signs are kept here, so practice works without one.';
+
+    if (filling && total) {
+      store.textContent = 'Fetching — ' + done.toLocaleString() + ' of '
+        + total.toLocaleString() + '.';
+      clear.hidden = true;
+      return;
+    }
+    if (!window.caches) { store.textContent = ''; clear.hidden = true; return; }
+
+    videoCacheIfAny().then(function (c) {
+      return c ? c.keys() : [];
+    }).then(function (reqs) {
+      var held = reqs.length, want = deckVideos().length;
+      if (!held) {
+        store.textContent = settings.offline ? 'Nothing stored yet.' : '';
+        clear.hidden = true;
+        return;
+      }
+      var p = navigator.storage && navigator.storage.estimate
+        ? navigator.storage.estimate() : Promise.resolve(null);
+      return p.then(function (q) {
+        store.textContent = held.toLocaleString() + ' of ' + want.toLocaleString()
+          + ' signs stored'
+          + (q && q.usage ? ', using ' + mb(q.usage) + ' of the '
+             + mb(q.quota || 0) + ' this phone allows' : '') + '.';
+        clear.hidden = false;
+      });
+    }).catch(function () { store.textContent = ''; });
+  }
+
+  function wireOffline() {
+    var sw = $('#offline-on'), clear = $('#btn-offline-clear');
+    if (!sw) return;
+    sw.checked = !!settings.offline;
+
+    sw.addEventListener('change', function () {
+      settings.offline = sw.checked;
+      saveSettings();
+      if (settings.offline) { fillBacklog(); }
+      else { stopFill = true; }          // what is already stored stays
+      showOffline();
+    });
+
+    clear.addEventListener('click', function () {
+      stopFill = true;
+      caches.delete(VIDEO_CACHE).then(function () {
+        toast('Stored signs cleared');
+        showOffline();
+      });
+    });
+  }
+
+  wireOffline();
+  /* Resume on a restart, if it was left part way. Nothing is fetched when the
+     backlog is already complete: storeVideo skips what it finds. */
+  if (settings.offline) fillBacklog();
 
   $('#btn-export').addEventListener('click', function () {
     var blob = new Blob([JSON.stringify({ app: 'signcards', version: 1,
@@ -1954,9 +2030,9 @@
     $('#restore-plan').hidden = true;
     disarmReset();
     showUndo();
-    /* Read afresh each time. The figures move as the dictionary fills in,
-       shard by shard, and a number from the first visit would be stale. */
-    showStorage();
+    /* Read afresh each time: the count climbs while the backlog is being
+       gathered, and a figure from the first visit would be stale. */
+    showOffline();
   }
 
   /* ---------------- navigation ---------------- */
