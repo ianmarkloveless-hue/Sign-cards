@@ -1,6 +1,5 @@
-/* Caches the app itself and the dictionary files so everything except video
-   playback works without a connection. Videos live on another domain and are
-   deliberately left alone.
+/* Caches the app itself and the dictionary files, and serves signs from a
+   third cache that the page fills when offline mode is on.
 
    Two caches, on purpose. The app is a few dozen kilobytes and changes several
    times a week; the dictionary is 6 MB of words.json and 27 letter shards that
@@ -9,8 +8,14 @@
    a shard at a time, over mobile data. They are now kept apart and only the
    one that actually changed is discarded. */
 
-var VERSION = 'signcards-v61';        // the app; bump on every release
+var VERSION = 'signcards-v62';        // the app; bump on every release
 var DATA = 'signcards-data-v1';       // the dictionary; bump only when data/ is rebuilt
+/* Signs kept for offline practice. Its own name for the same reason the
+   dictionary has one: this is a hundred and forty megabytes the user waited
+   for, and a release must not throw it away. Nothing here ever writes to it -
+   the page decides what is worth keeping, so only deck videos land, not
+   everything that happens to be browsed. */
+var VIDEO = 'signcards-video-v1';
 
 var SHELL = [
   './',
@@ -85,7 +90,9 @@ function rescueData(key) {
 self.addEventListener('activate', function (e) {
   e.waitUntil(
     caches.keys().then(function (keys) {
-      var stale = keys.filter(function (k) { return k !== VERSION && k !== DATA; });
+      var stale = keys.filter(function (k) {
+        return k !== VERSION && k !== DATA && k !== VIDEO;
+      });
       return Promise.all(stale.map(function (k) {
         return rescueData(k).then(function () { return caches.delete(k); });
       }));
@@ -98,7 +105,21 @@ self.addEventListener('fetch', function (e) {
   if (req.method !== 'GET') return;
 
   var url = new URL(req.url);
-  if (url.origin !== self.location.origin) return;   // videos etc. go straight to the network
+
+  /* A sign, from the host the dictionary's videos live on. Served from the
+     store when it is there and left to the network when it is not: these are
+     opaque responses, so there is no way to tell a good one from an error
+     page, and refetching on a miss is the only honest fallback. */
+  if (url.hostname === 'media.signbsl.com') {
+    e.respondWith(
+      caches.open(VIDEO).then(function (c) {
+        return c.match(req).then(function (hit) { return hit || fetch(req); });
+      }).catch(function () { return fetch(req); })
+    );
+    return;
+  }
+
+  if (url.origin !== self.location.origin) return;   // anything else goes straight to the network
 
   e.respondWith(
     /* caches.match searches both, so a hit from either is served. */

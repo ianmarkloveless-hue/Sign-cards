@@ -109,6 +109,28 @@
         </div>
       </div>
 
+      <div class="panel">
+        <h2>Offline mode</h2>
+        <label class="switch">
+          <span>Keep signs on this phone</span>
+          <input id="offline-on" type="checkbox">
+          <i aria-hidden="true"></i>
+        </label>
+        <p class="muted" id="offline-note">Off. Signs play from signbsl&rsquo;s servers, so they
+          need a connection. Turn this on and your deck&rsquo;s signs are kept here, so practice
+          works without one.</p>
+        <p class="muted" id="offline-store"></p>
+        <button id="btn-offline-clear" class="btn btn-quiet" type="button" hidden>Clear the stored signs</button>
+      </div>
+
+      <div class="panel">
+        <h2>Your lesson day</h2>
+        <p class="muted">Practise can be narrowed to what you have starred since a lesson.
+          Tell it which evening yours is on.</p>
+        <label class="field"><span class="sr-only">Lesson day</span>
+          <select id="lesson-day" class="catselect" aria-label="Lesson day"></select></label>
+      </div>
+
       <div class="panel readme">
         <h2>Readme</h2>
         <p>I hope you like Signcards my BSL flashcards app. Two things to know:</p>
@@ -128,27 +150,8 @@
       </div>
 
       <div class="panel">
-        <h2>Your lesson day</h2>
-        <p class="muted">Practise can be narrowed to what you have starred since a lesson.
-          Tell it which evening yours is on.</p>
-        <label class="field"><span class="sr-only">Lesson day</span>
-          <select id="lesson-day" class="catselect" aria-label="Lesson day"></select></label>
-      </div>
-
-      <div class="panel">
         <h2>Dictionary</h2>
         <p id="idx-status" class="muted">Checking…</p>
-      </div>
-
-      <div class="panel">
-        <h2>Storage</h2>
-        <p id="store-usage" class="muted">Checking…</p>
-        <p id="store-caches" class="muted"></p>
-        <p class="muted">Signs play from signbsl&rsquo;s servers, so they need a connection.
-          Keeping them on the phone depends on how this one counts a video it is not allowed
-          to look inside. The test below stores one and reports what it cost.</p>
-        <button id="btn-store-test" class="btn" type="button">Test what one video costs</button>
-        <p id="store-test" class="muted"></p>
       </div>
 
       <!-- Shut by default, and shut again every time you come back to Settings,
