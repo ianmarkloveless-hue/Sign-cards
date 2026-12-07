@@ -9,7 +9,7 @@
   /* Shown in Settings, so it is possible to tell from the phone which build is
      running. Bump it when releasing, and tag the commit to match. The cache
      name in sw.js is a separate thing: that only tells the phone to refetch. */
-  var APP_VERSION = '1.17.4';
+  var APP_VERSION = '1.18.0';
 
   var FAV_KEY = 'signcards.favourites.v1';
   var SET_KEY = 'signcards.settings.v1';
@@ -1439,6 +1439,100 @@
     });
   })();
 
+  /* ---------------- what the phone is willing to keep ----------------
+
+     The app and the dictionary are cached and work without a connection. The
+     signs do not, because they are served from signbsl and that host sends no
+     CORS header, so the only way to fetch one is opaquely - bytes that can be
+     stored but never read.
+
+     Browsers hide the size of a response they cannot inspect by padding it in
+     the quota. Measured in Chromium, a 96 KB clip was charged 14 MB, which is
+     146 times its weight and would turn a 1,200-card deck into something near
+     20 GB. Whether WebKit does the same is the question this answers, and it
+     has to be asked on the phone itself: nothing here can speak for iOS. */
+
+  var PROBE = 'signcards-probe';
+
+  function mb(n) { return (n / 1048576).toFixed(1) + ' MB'; }
+
+  function showStorage() {
+    var usage = $('#store-usage'), list = $('#store-caches');
+    if (!usage) return;
+
+    if (!navigator.storage || !navigator.storage.estimate) {
+      usage.textContent = 'This browser will not say how much it allows.';
+    } else {
+      navigator.storage.estimate().then(function (q) {
+        usage.textContent = 'Using ' + mb(q.usage || 0) + ' of about '
+          + mb(q.quota || 0) + ' this browser allows.';
+      }).catch(function () { usage.textContent = 'Could not read the storage figures.'; });
+    }
+
+    if (!window.caches) { list.textContent = ''; return; }
+    caches.keys().then(function (keys) {
+      var mine = keys.filter(function (k) { return k !== PROBE; });
+      return Promise.all(mine.map(function (k) {
+        return caches.open(k).then(function (c) {
+          return c.keys().then(function (reqs) { return k + ' (' + reqs.length + ')'; });
+        });
+      }));
+    }).then(function (parts) {
+      list.textContent = parts.length ? 'Held: ' + parts.join(', ') + '.' : 'Nothing cached yet.';
+    }).catch(function () { list.textContent = ''; });
+  }
+
+  /* Stores one real sign, reads the quota either side, and throws it away
+     again. A deck video rather than a fixed one, so the answer is about the
+     files this phone would actually be keeping. */
+  function storageTest() {
+    var out = $('#store-test'), btn = $('#btn-store-test');
+    if (!window.caches || !navigator.storage || !navigator.storage.estimate) {
+      out.textContent = 'This browser will not report enough to measure it.';
+      return;
+    }
+    var d = deck();
+    var u = d.length ? d[0].u : 'signstation/apple.mp4';
+    var src = videoUrl(u);
+
+    btn.disabled = true;
+    out.textContent = 'Measuring' + '…';
+    var before = 0, charged = 0;
+
+    navigator.storage.estimate().then(function (q) {
+      before = q.usage || 0;
+      return caches.open(PROBE);
+    }).then(function (c) {
+      /* no-cors because that is the only mode this host permits, and it is
+         the mode any real caching of these files would have to use. */
+      /* The size it really is cannot be had from here: an opaque response
+         hides its headers and gives up an empty body. The quota is the only
+         figure this phone will tell the truth about, which is the point. */
+      return fetch(src, { mode: 'no-cors' }).then(function (res) {
+        return c.put(src, res);
+      });
+    }).then(function () {
+      return new Promise(function (r) { setTimeout(r, 1500); });   // the figure settles late
+    }).then(function () {
+      return navigator.storage.estimate();
+    }).then(function (q) {
+      charged = Math.max(0, (q.usage || 0) - before);
+      var deckSize = deck().length || 1200;
+      out.textContent = 'One sign cost ' + mb(charged) + ' of quota. At that rate '
+        + deckSize.toLocaleString() + ' cards would need about ' + mb(charged * deckSize)
+        + ', against roughly 140 MB of actual video.';
+    }).catch(function (e) {
+      out.textContent = 'The test could not run (' + ((e && e.name) || 'failed') + ').';
+    }).then(function () {
+      return caches.delete(PROBE);          // always, measured or not
+    }).then(function () {
+      btn.disabled = false;
+      showStorage();
+    });
+  }
+
+  if ($('#btn-store-test')) $('#btn-store-test').addEventListener('click', storageTest);
+
   $('#btn-export').addEventListener('click', function () {
     var blob = new Blob([JSON.stringify({ app: 'signcards', version: 1,
       saved: new Date().toISOString(), favourites: favs }, null, 1)],
@@ -1860,6 +1954,9 @@
     $('#restore-plan').hidden = true;
     disarmReset();
     showUndo();
+    /* Read afresh each time. The figures move as the dictionary fills in,
+       shard by shard, and a number from the first visit would be stale. */
+    showStorage();
   }
 
   /* ---------------- navigation ---------------- */
