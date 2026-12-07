@@ -9,7 +9,7 @@
   /* Shown in Settings, so it is possible to tell from the phone which build is
      running. Bump it when releasing, and tag the commit to match. The cache
      name in sw.js is a separate thing: that only tells the phone to refetch. */
-  var APP_VERSION = '1.20.0';
+  var APP_VERSION = '1.20.1';
 
   var FAV_KEY = 'signcards.favourites.v1';
   var SET_KEY = 'signcards.settings.v1';
@@ -1477,13 +1477,42 @@
      several seconds apart, and only while the app is actually on screen. That
      is the shape of somebody browsing. The deck fills over a few weeks instead
      of one sitting, and nobody notices. */
-  var TRICKLE_CAP = 50;        // signs fetched per time the app is opened
+  var TRICKLE_CAP = 50;        // signs per hour
+  var TRICKLE_WINDOW = 3600000;
   var TRICKLE_GAP = 4000;      // ms between them
   var TRICKLE_WAIT = 8000;     // ms before starting, so it never races the first paint
   var filling = false;         // a run is in progress
   var stopFill = false;        // ...and has been asked to stop
-  var fetchedThisSession = 0;
   var refused = false;         // a stored sign would not decode: we are being turned away
+
+  /* Fifty an hour, counted by the clock and written down.
+
+     It used to be fifty per page load, which sounds the same and is not. The
+     app would sit open all afternoon having spent its allowance in the first
+     three minutes, and a deck that should fill in weeks would stall - while a
+     reload, which iOS hands out unpredictably when it discards a backgrounded
+     page, quietly granted fifty more. The budget was being set by the
+     operating system's housekeeping rather than by us.
+
+     Kept in settings rather than a variable so that force-quitting and
+     reopening cannot mint a fresh allowance either. */
+  function trickleBudget() {
+    var w = settings.trickle, now = Date.now();
+    if (!w || !w.start || now - w.start >= TRICKLE_WINDOW) {
+      w = { start: now, count: 0 };
+      settings.trickle = w;
+      saveSettings();
+    }
+    return { left: Math.max(0, TRICKLE_CAP - (w.count || 0)),
+             resetIn: (w.start + TRICKLE_WINDOW) - now };
+  }
+
+  function spendOne() {
+    var w = settings.trickle || { start: Date.now(), count: 0 };
+    w.count = (w.count || 0) + 1;
+    settings.trickle = w;
+    saveSettings();
+  }
 
   function mb(n) { return (n / 1048576).toFixed(0) + ' MB'; }
 
@@ -1567,9 +1596,18 @@
     var list = deckVideos(), i = 0;
 
     function step() {
-      if (stopFill || refused || i >= list.length || fetchedThisSession >= TRICKLE_CAP) {
+      if (stopFill || refused || i >= list.length) {
         filling = false;
         showOffline();
+        return;
+      }
+      /* Out of allowance: wait for the hour to turn rather than give up, and
+         look again every minute meanwhile, so a suspended phone or a clock
+         that moves does not leave this sleeping for ever. */
+      var budget = trickleBudget();
+      if (!budget.left) {
+        showOffline();
+        setTimeout(step, Math.max(5000, Math.min(budget.resetIn + 1000, 60000)));
         return;
       }
       /* Only while somebody is looking at it. A backgrounded app firing
@@ -1581,7 +1619,7 @@
       var src = list[i++];
       storeVideo(src).then(function (wasNew) {
         if (!wasNew) { step(); return; }        // already held: no request was made
-        fetchedThisSession++;
+        spendOne();
         return decodes(src).then(function (ok) {
           if (!ok) {
             /* Not a video. Throw it away rather than leave a sign that can
@@ -1589,7 +1627,7 @@
             refused = true;
             return videoCache().then(function (c) { return c.delete(src); });
           }
-          showOffline(fetchedThisSession, Math.min(list.length, TRICKLE_CAP));
+          showOffline();
         });
       }).then(function () {
         setTimeout(step, TRICKLE_GAP);
@@ -1602,7 +1640,7 @@
     setTimeout(step, TRICKLE_WAIT);
   }
 
-  function showOffline(done, total) {
+  function showOffline() {
     var note = $('#offline-note'), store = $('#offline-store'), clear = $('#btn-offline-clear');
     if (!note) return;
 
@@ -1621,12 +1659,6 @@
       return;
     }
 
-    if (filling && total) {
-      store.textContent = 'Gathering — ' + done.toLocaleString() + ' of '
-        + total.toLocaleString() + ' this session.';
-      clear.hidden = true;
-      return;
-    }
     if (!window.caches) { store.textContent = ''; clear.hidden = true; return; }
 
     videoCacheIfAny().then(function (c) {
@@ -1641,10 +1673,17 @@
       var p = navigator.storage && navigator.storage.estimate
         ? navigator.storage.estimate() : Promise.resolve(null);
       return p.then(function (q) {
-        store.textContent = held.toLocaleString() + ' of ' + want.toLocaleString()
-          + ' signs stored'
+        var line = held.toLocaleString() + ' of ' + want.toLocaleString() + ' signs stored'
           + (q && q.usage ? ', using ' + mb(q.usage) + ' of the '
              + mb(q.quota || 0) + ' this phone allows' : '') + '.';
+        if (settings.offline && held < want) {
+          var b = trickleBudget();
+          line += b.left
+            ? ' Gathering ' + b.left + ' more this hour.'
+            : ' That is this hour’s fifty — more in '
+              + Math.max(1, Math.round(b.resetIn / 60000)) + ' minutes.';
+        }
+        store.textContent = line;
         clear.hidden = false;
       });
     }).catch(function () { store.textContent = ''; });
