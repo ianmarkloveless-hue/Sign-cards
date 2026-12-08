@@ -53,8 +53,7 @@ const el = {
   email: $('#acct-email'),
   pass: $('#acct-pass'),
   name: $('#acct-name'),
-  signin: $('#btn-signin'),
-  signout: $('#btn-signout')
+  signin: $('#btn-signin')
 };
 
 /* An old cached index.html would not have these. Say nothing and do nothing. */
@@ -71,7 +70,7 @@ function paint(user, msg) {
   [el.email, el.pass, el.name, el.signin].forEach((n) => { n.disabled = !on || busy; });
 
   if (user) {
-    addSyncRow();
+    addClassStatus();
     el.who.textContent = 'Signed in as ' + (state.name || user.email) + '.';
     el.note.textContent = msg || 'Clips you record will carry your name.';
     return;
@@ -152,8 +151,19 @@ if (ready) {
     writeState(state);
     if (window.SignCards && window.SignCards.classChanged) window.SignCards.classChanged();
     paint(null);
+    /* Off means signed out. There is no separate sign-out button: it only ever
+       did this, one tap further down the panel.
+
+       `fb &&` is not enough on its own. Turning the switch on starts loading the
+       SDK, and flicking it off again while that is in flight left the session
+       signed in - the branch simply found no `fb` yet and returned. So load it
+       if a session could exist, and only skip the work when the SDK has never
+       been wanted at all. */
     if (!state.enabled) {
-      if (fb && fb.auth.currentUser) { try { await fb.A.signOut(fb.auth); } catch (e) {} }
+      try {
+        const f = fb || (await firebase());
+        if (f.auth.currentUser) await f.A.signOut(f.auth);
+      } catch (e) { /* no SDK, no network, no session: nothing to end */ }
       return;
     }
     /* Turning it on is the only thing that fetches the SDK. */
@@ -192,15 +202,6 @@ if (ready) {
     }
   });
 
-  el.signout.addEventListener('click', async () => {
-    try {
-      const f = await firebase();
-      await f.A.signOut(f.auth);
-      paint(null, 'Signed out.');
-      toast('Signed out');
-    } catch (e) { paint(null, 'Could not sign out.'); }
-  });
-
   /* A session from a previous visit: pick it up without being asked, but only
      if the switch was left on. */
   if (state.enabled) {
@@ -208,6 +209,38 @@ if (ready) {
       .then(() => paint(fb.auth.currentUser))
       .catch(() => paint(null, 'Could not reach the class server. Everything else still works.'));
   }
+
+  /* Checking for other people's clips without being asked to.
+
+     This used to happen only when a session was picked up at startup, and
+     otherwise when somebody pressed Check for new words. So an app left
+     running for days saw nothing, and the cure was to remember a button - a
+     poor way to find out that a word you were taught on Monday was recorded
+     on Tuesday.
+
+     Coming back to the app is the natural moment, because it is when you
+     would have pressed the button. A throttle rather than a lock: iOS fires
+     this every time the phone is glanced at, and the query is cheap but not
+     free - two delta reads on `updated > since`, which match nothing at all
+     in a quiet week. Five minutes is well under how often anyone records a
+     sign and well over how often you switch apps.
+
+     sync() keeps its own `syncing` guard, so an overlapping call is dropped
+     rather than queued. */
+  const FOREGROUND_GAP = 300000;        // 5 minutes
+  let lastForeground = Date.now();      // startup has just synced; do not repeat it
+
+  document.addEventListener('visibilitychange', async () => {
+    if (document.visibilityState !== 'visible') return;
+    if (!state.enabled || !fb || !fb.auth.currentUser) return;
+    if (Date.now() - lastForeground < FOREGROUND_GAP) return;
+    lastForeground = Date.now();
+    const r = await sync(false);
+    /* Quietly. Nothing new is the usual answer and deserves no announcement,
+       and a failure leaves the cache standing, so the count on screen is
+       still true. */
+    if (r && !r.error) saySync();
+  });
 }
 
 /* ======================================================================
@@ -927,32 +960,16 @@ function saySync(msg) {
     : 'Nothing from the class yet.');
 }
 
-function addSyncRow() {
-  if (!ready || document.getElementById('btn-sync')) return;
+/* What the class has, as one line of text. There used to be a Check for new
+   words button above it; the app now checks when it comes back to the
+   foreground, so the button was asking you to remember something it can
+   remember for you. */
+function addClassStatus() {
+  if (!ready || document.getElementById('class-status')) return;
   const p = document.createElement('p');
   p.id = 'class-status';
   p.className = 'muted';
-  p.style.marginBottom = '8px';
-  el.in.insertBefore(p, el.signout);
-
-  const b = document.createElement('button');
-  b.id = 'btn-sync';
-  b.type = 'button';
-  b.className = 'btn';
-  b.style.width = '100%';
-  b.style.marginBottom = '8px';
-  b.textContent = 'Check for new words';
-  b.addEventListener('click', async function () {
-    b.disabled = true;
-    saySync('Checking…');
-    const r = await sync(false);
-    b.disabled = false;
-    if (!r) { saySync('Sign in first.'); return; }
-    if (r.error) { saySync('Could not check (' + r.error + '). Nothing has changed.'); return; }
-    saySync(r.clips || r.words ? null : 'Nothing new.');
-    if (!r.clips && !r.words) setTimeout(function () { saySync(); }, 2500);
-  });
-  el.in.insertBefore(b, el.signout);
+  el.in.appendChild(p);
   saySync();
 }
 

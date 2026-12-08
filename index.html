@@ -85,6 +85,17 @@
       </div>
 
       <div class="panel">
+        <h2>Offline mode</h2>
+        <label class="switch">
+          <span>Keep videos on this phone</span>
+          <input id="offline-on" type="checkbox">
+          <i aria-hidden="true"></i>
+        </label>
+        <p class="muted" id="offline-store"></p>
+        <button id="btn-offline-clear" class="btn btn-quiet" type="button" hidden>Clear the stored videos</button>
+      </div>
+
+      <div class="panel">
         <h2>Class account</h2>
         <label class="switch">
           <span>Class features</span>
@@ -103,21 +114,11 @@
             <input id="acct-name" type="text" autocomplete="name" disabled></label>
           <button id="btn-signin" class="btn" type="button" disabled>Sign in</button>
         </div>
+        <!-- No sign-out button: turning the switch above off signs you out, which
+             is the only reason anyone ever pressed it. -->
         <div id="acct-in" hidden>
           <p id="acct-who"></p>
-          <button id="btn-signout" class="btn btn-quiet" type="button">Sign out</button>
         </div>
-      </div>
-
-      <div class="panel">
-        <h2>Offline mode</h2>
-        <label class="switch">
-          <span>Keep videos on this phone</span>
-          <input id="offline-on" type="checkbox">
-          <i aria-hidden="true"></i>
-        </label>
-        <p class="muted" id="offline-store"></p>
-        <button id="btn-offline-clear" class="btn btn-quiet" type="button" hidden>Clear the stored videos</button>
       </div>
 
       <div class="panel">
