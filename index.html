@@ -92,7 +92,14 @@
           <i aria-hidden="true"></i>
         </label>
         <p class="muted" id="offline-store"></p>
-        <button id="btn-offline-clear" class="btn btn-quiet" type="button" hidden>Clear the stored videos</button>
+      </div>
+
+      <div class="panel">
+        <h2>Your lesson day</h2>
+        <p class="muted">Practise can be narrowed to what you have starred since a lesson.
+          Tell it which evening yours is on.</p>
+        <label class="field"><span class="sr-only">Lesson day</span>
+          <select id="lesson-day" class="catselect" aria-label="Lesson day"></select></label>
       </div>
 
       <div class="panel">
@@ -119,14 +126,6 @@
         <div id="acct-in" hidden>
           <p id="acct-who"></p>
         </div>
-      </div>
-
-      <div class="panel">
-        <h2>Your lesson day</h2>
-        <p class="muted">Practise can be narrowed to what you have starred since a lesson.
-          Tell it which evening yours is on.</p>
-        <label class="field"><span class="sr-only">Lesson day</span>
-          <select id="lesson-day" class="catselect" aria-label="Lesson day"></select></label>
       </div>
 
       <div class="panel readme">
@@ -180,6 +179,18 @@
             <p class="muted">Around sixty everyday words to get going. Adding it again skips anything
               already in your deck.</p>
             <button id="btn-starter" class="btn" type="button">Add the starter deck</button>
+          </div>
+
+          <!-- Not a deck change, strictly: no card and no score is touched. It
+               lives here because it belongs to the same family - things worth
+               a deliberate trip rather than one stray tap. Hidden as a whole
+               panel, not just its button, so nothing empty is left behind. -->
+          <div class="panel" id="offline-clear-panel" hidden>
+            <h2>Stored videos</h2>
+            <p class="muted">Throws away the videos kept on this phone. Your deck and your
+              scores are untouched, and the videos come back on their own as you practise
+              &mdash; though filling up again takes a while.</p>
+            <button id="btn-offline-clear" class="btn btn-quiet" type="button">Clear the stored videos</button>
           </div>
 
           <div class="panel">
