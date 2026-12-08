@@ -9,7 +9,7 @@
   /* Shown in Settings, so it is possible to tell from the phone which build is
      running. Bump it when releasing, and tag the commit to match. The cache
      name in sw.js is a separate thing: that only tells the phone to refetch. */
-  var APP_VERSION = '1.20.1';
+  var APP_VERSION = '1.20.2';
 
   var FAV_KEY = 'signcards.favourites.v1';
   var SET_KEY = 'signcards.settings.v1';
@@ -1641,20 +1641,12 @@
   }
 
   function showOffline() {
-    var note = $('#offline-note'), store = $('#offline-store'), clear = $('#btn-offline-clear');
-    if (!note) return;
-
-    note.textContent = settings.offline
-      ? 'On. Signs are kept as they play, and a few more are gathered each time you '
-        + 'open the app. The deck fills over a few weeks rather than in one go, which '
-        + 'is gentler on signbsl’s servers.'
-      : 'Off. Signs play from signbsl’s servers, so they need a connection. Turn this on '
-        + 'and your deck’s signs are kept here, so practice works without one.';
+    var store = $('#offline-store'), clear = $('#btn-offline-clear');
+    if (!store) return;
 
     if (refused) {
-      store.textContent = 'Paused — signbsl is not serving videos to this connection at the '
-        + 'moment. What is already stored still plays. It will try again next time you open '
-        + 'the app.';
+      store.textContent = 'Paused — signbsl is not serving videos just now. '
+        + 'It will try again later.';
       clear.hidden = false;
       return;
     }
@@ -1673,9 +1665,9 @@
       var p = navigator.storage && navigator.storage.estimate
         ? navigator.storage.estimate() : Promise.resolve(null);
       return p.then(function (q) {
-        var line = held.toLocaleString() + ' of ' + want.toLocaleString() + ' signs stored'
+        var line = held.toLocaleString() + ' of ' + want.toLocaleString() + ' videos stored'
           + (q && q.usage ? ', using ' + mb(q.usage) + ' of the '
-             + mb(q.quota || 0) + ' this phone allows' : '') + '.';
+             + mb(q.quota || 0) + ' available' : '') + '.';
         if (settings.offline && held < want) {
           var b = trickleBudget();
           line += b.left
@@ -1705,7 +1697,7 @@
     clear.addEventListener('click', function () {
       stopFill = true;
       caches.delete(VIDEO_CACHE).then(function () {
-        toast('Stored signs cleared');
+        toast('Stored videos cleared');
         showOffline();
       });
     });
