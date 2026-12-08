@@ -9,7 +9,7 @@
   /* Shown in Settings, so it is possible to tell from the phone which build is
      running. Bump it when releasing, and tag the commit to match. The cache
      name in sw.js is a separate thing: that only tells the phone to refetch. */
-  var APP_VERSION = '1.21.1';
+  var APP_VERSION = '1.21.2';
 
   var FAV_KEY = 'signcards.favourites.v1';
   var SET_KEY = 'signcards.settings.v1';
@@ -1673,6 +1673,21 @@
     var store = $('#offline-store'), clear = $('#offline-clear-panel');
     if (!store || !clear) return;
 
+    /* Only when somebody is actually looking at this panel.
+
+       The gathering loop calls this after every video it stores, which is once
+       every four seconds for as long as it runs. Each call enumerates the whole
+       video store with cache.keys(), asks the browser for a storage estimate
+       and re-sorts the entire deck - about five milliseconds at a thousand
+       videos on a fast desktop, more on a phone, and growing with every video
+       kept. All of it to repaint a panel that is usually not on screen.
+
+       Nothing downstream needs the work: the panel is read afresh every time
+       Settings is opened, so a figure not computed while you were elsewhere is
+       a figure nobody missed. */
+    var screen = document.getElementById('screen-more');
+    if (document.hidden || (screen && screen.hidden)) return;
+
     if (refused) {
       store.textContent = 'Paused — signbsl is not serving videos just now. '
         + 'It will try again later.';
@@ -2149,6 +2164,44 @@
       .catch(function () { el.textContent = 'Your deck is saved on this device.'; });
   }
 
+  /* How long the last launch took, in the two halves that tell them apart:
+     time for the page itself to arrive, which is the service worker and the
+     browser's storage, and time to the first paint, which is this file and the
+     stylesheet. A slow first number and a fast second one means the delay is
+     before the app gets a say.
+
+     The age matters as much as the times. These are measured from when the
+     page loaded, and iOS often resumes a web app rather than reloading it, so
+     a reading from two hours ago is describing a launch you have forgotten.
+     Said out loud, nobody has to wonder. */
+  function showLaunch() {
+    var el = $('#launch-timing');
+    if (!el || !window.performance || !performance.getEntriesByType) return;
+    var nav = performance.getEntriesByType('navigation')[0];
+    if (!nav) { el.textContent = ''; return; }
+
+    var paint = performance.getEntriesByType('paint').filter(function (p) {
+      return p.name === 'first-contentful-paint';
+    })[0];
+
+    /* Milliseconds below a second. On a fast connection these are tens of
+       milliseconds, and "0.0 s" reads like a broken readout rather than a
+       quick one. */
+    var secs = function (ms) {
+      return ms < 1000 ? Math.round(ms) + ' ms' : (ms / 1000).toFixed(1) + ' s';
+    };
+    var age = Date.now() - (performance.timeOrigin || Date.now());
+    var mins = Math.round(age / 60000);
+    var when = mins < 1 ? 'just now'
+      : mins === 1 ? '1 minute ago'
+      : mins < 60 ? mins + ' minutes ago'
+      : Math.round(mins / 60) + (Math.round(mins / 60) === 1 ? ' hour ago' : ' hours ago');
+
+    var line = 'Loaded ' + when + ': ' + secs(nav.responseEnd) + ' to the page';
+    if (paint) line += ', ' + secs(paint.startTime) + ' to the first paint';
+    el.textContent = line + '.';
+  }
+
   /* Settings always opens in its safe state: the guarded section shut, the
      reset button unarmed, no half-finished restore on screen. */
   function openSettings() {
@@ -2161,6 +2214,7 @@
     /* Read afresh each time: the count climbs while the backlog is being
        gathered, and a figure from the first visit would be stale. */
     showOffline();
+    showLaunch();
   }
 
   /* ---------------- navigation ---------------- */
