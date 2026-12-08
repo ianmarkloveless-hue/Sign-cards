@@ -9,7 +9,7 @@
   /* Shown in Settings, so it is possible to tell from the phone which build is
      running. Bump it when releasing, and tag the commit to match. The cache
      name in sw.js is a separate thing: that only tells the phone to refetch. */
-  var APP_VERSION = '1.21.2';
+  var APP_VERSION = '1.22.0';
 
   var FAV_KEY = 'signcards.favourites.v1';
   var SET_KEY = 'signcards.settings.v1';
@@ -1473,25 +1473,42 @@
      not yet stored stopped loading, for hours.
 
      Bandwidth was never the problem: 140 MB is three weeks of ordinary
-     practice. The count is the problem. So: fifty signs in a session at most,
+     practice. The count is the problem. So: a few hundred an hour at most,
      several seconds apart, and only while the app is actually on screen. That
-     is the shape of somebody browsing. The deck fills over a few weeks instead
-     of one sitting, and nobody notices. */
-  var TRICKLE_CAP = 50;        // signs per hour
+     is the shape of somebody browsing rather than something harvesting.
+
+     The first version of this budget was fifty an hour, which spent itself in
+     three minutes and then sat idle for the remaining fifty-seven - so half an
+     hour of practice gathered nothing after the first few minutes. Raising the
+     ceiling and lengthening the gap is the better trade in both directions at
+     once: four times as many videos in an hour, at a *lower* instantaneous
+     rate than before. What got us blocked was two requests a second for ten
+     minutes. This is one every five seconds, which is ten times slower, and
+     the decode check stops the whole thing the moment anything comes back
+     that is not a video. */
+  var TRICKLE_CAP = 200;       // signs per hour
   var TRICKLE_WINDOW = 3600000;
-  var TRICKLE_GAP = 4000;      // ms between them
+  /* Not a fixed interval. Requests landing exactly four seconds apart are a
+     machine's signature - nobody browses on a metronome - so each wait is
+     drawn from a range instead. Averages five seconds. */
+  var TRICKLE_GAP_MIN = 3500;
+  var TRICKLE_GAP_MAX = 6500;
   var TRICKLE_WAIT = 8000;     // ms before starting, so it never races the first paint
+
+  function trickleGap() {
+    return TRICKLE_GAP_MIN + Math.random() * (TRICKLE_GAP_MAX - TRICKLE_GAP_MIN);
+  }
   var filling = false;         // a run is in progress
   var stopFill = false;        // ...and has been asked to stop
   var refused = false;         // a stored sign would not decode: we are being turned away
 
-  /* Fifty an hour, counted by the clock and written down.
+  /* The hour's allowance, counted by the clock and written down.
 
      It used to be fifty per page load, which sounds the same and is not. The
      app would sit open all afternoon having spent its allowance in the first
      three minutes, and a deck that should fill in weeks would stall - while a
      reload, which iOS hands out unpredictably when it discards a backgrounded
-     page, quietly granted fifty more. The budget was being set by the
+     page, quietly granted a fresh fifty. The budget was being set by the
      operating system's housekeeping rather than by us.
 
      Kept in settings rather than a variable so that force-quitting and
@@ -1639,7 +1656,7 @@
       /* Only while somebody is looking at it. A backgrounded app firing
          requests on a timer is exactly the pattern that got us turned away. */
       if (document.visibilityState !== 'visible') {
-        setTimeout(step, TRICKLE_GAP);
+        setTimeout(step, trickleGap());
         return;
       }
       var src = list[i++];
@@ -1656,7 +1673,7 @@
           showOffline();
         });
       }).then(function () {
-        setTimeout(step, TRICKLE_GAP);
+        setTimeout(step, trickleGap());
       }).catch(function () {
         refused = true;
         filling = false;
@@ -1716,7 +1733,7 @@
           var b = trickleBudget();
           line += b.left
             ? ' Gathering ' + b.left + ' more this hour.'
-            : ' That is this hour’s fifty — more in '
+            : ' That is this hour’s allowance — more in '
               + Math.max(1, Math.round(b.resetIn / 60000)) + ' minutes.';
         }
         store.textContent = line;
