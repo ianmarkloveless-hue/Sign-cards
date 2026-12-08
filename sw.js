@@ -8,7 +8,7 @@
    a shard at a time, over mobile data. They are now kept apart and only the
    one that actually changed is discarded. */
 
-var VERSION = 'signcards-v70';        // the app; bump on every release
+var VERSION = 'signcards-v71';        // the app; bump on every release
 var DATA = 'signcards-data-v1';       // the dictionary; bump only when data/ is rebuilt
 /* Signs kept for offline practice. Its own name for the same reason the
    dictionary has one: this is a hundred and forty megabytes the user waited

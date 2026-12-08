@@ -9,7 +9,7 @@
   /* Shown in Settings, so it is possible to tell from the phone which build is
      running. Bump it when releasing, and tag the commit to match. The cache
      name in sw.js is a separate thing: that only tells the phone to refetch. */
-  var APP_VERSION = '1.22.0';
+  var APP_VERSION = '1.22.1';
 
   var FAV_KEY = 'signcards.favourites.v1';
   var SET_KEY = 'signcards.settings.v1';
@@ -1500,7 +1500,26 @@
   }
   var filling = false;         // a run is in progress
   var stopFill = false;        // ...and has been asked to stop
-  var refused = false;         // a stored sign would not decode: we are being turned away
+  var refused = false;         // ...or has given up, for now
+  var strikes = 0;             // consecutive videos that would not play
+  var pausedAt = 0;            // when we gave up, so we know when to try again
+
+  /* How sure we have to be before saying we are being turned away.
+
+     One failure used to be enough, and one failure proves very little. The
+     probe cannot tell a block page from a video that was merely slow: a busy
+     phone, an app switched away from mid-check, iOS declining to decode a
+     one-pixel video while something else is on screen - all of them looked
+     exactly like Cloudflare refusing us, and any one of them stopped
+     gathering until the app was next relaunched.
+
+     So: only a real decode *error* counts against us, three in a row are
+     needed, any success wipes the slate, and the pause lifts itself when you
+     come back to the app. A genuine block fails every single time and will
+     pause again within three videos; a bad moment costs a few minutes. */
+  var MAX_STRIKES = 3;
+  var DECODE_WAIT = 20000;     // ms to allow for metadata; 8s failed healthy videos
+  var PAUSE_COOLDOWN = 300000; // ms before a return to the app clears a pause
 
   /* The hour's allowance, counted by the clock and written down.
 
@@ -1611,26 +1630,53 @@
      challenge page stores as happily as a video. What can be done is ask the
      browser to decode what was just stored. A video decodes; an HTML page
      refusing us does not. That is the only honest way to tell the difference,
-     and without it the phone quietly fills with signs that will never play. */
+     and without it the phone quietly fills with signs that will never play.
+
+     Three outcomes, not two, because "it did not decode in time" and "it is
+     not a video" are different claims and only the second is evidence:
+
+       ok    metadata arrived. It is a video.
+       bad   the element raised an error. Those bytes are not a video.
+       slow  neither happened in time, or the app was put away mid-check.
+             Says nothing either way.
+
+     Being put away matters most. Media loading is suspended on a backgrounded
+     page, so without this the timer would run down on a perfectly good video
+     every time somebody switched apps. */
   function decodes(src) {
     return new Promise(function (done) {
       var v = document.createElement('video');
-      var finish = function (ok) {
+      var over = false;
+      var finish = function (how) {
+        if (over) return;
+        over = true;
         clearTimeout(timer);
+        document.removeEventListener('visibilitychange', away);
         v.removeAttribute('src');
         v.load();
         if (v.parentNode) v.parentNode.removeChild(v);
-        done(ok);
+        done(how);
       };
-      var timer = setTimeout(function () { finish(false); }, 8000);
+      var away = function () { if (document.hidden) finish('slow'); };
+      var timer = setTimeout(function () { finish('slow'); }, DECODE_WAIT);
+      document.addEventListener('visibilitychange', away);
       v.muted = true;
       v.preload = 'metadata';
       v.style.cssText = 'position:absolute;width:1px;height:1px;opacity:0;pointer-events:none';
-      v.addEventListener('loadedmetadata', function () { finish(true); });
-      v.addEventListener('error', function () { finish(false); });
+      v.addEventListener('loadedmetadata', function () { finish('ok'); });
+      v.addEventListener('error', function () { finish('bad'); });
       document.body.appendChild(v);
       v.src = src;
     });
+  }
+
+  /* One failed video. Returns true if that was the last straw. */
+  function strike(real) {
+    if (real) strikes++;
+    if (strikes < MAX_STRIKES) return false;
+    refused = true;
+    pausedAt = Date.now();
+    return true;
   }
 
   function fillBacklog() {
@@ -1659,25 +1705,40 @@
         setTimeout(step, trickleGap());
         return;
       }
+      /* Each branch below says what to do next, and exactly one place acts
+         on it. It used to say so by falling through, and the already-held
+         branch both called step itself and fell through to the timer that
+         calls step - so every sign we already had split the run in two. The
+         list is the whole deck, a few hundred of which are held by now, so
+         within a minute there were hundreds of these loops running shoulder
+         to shoulder. The hourly allowance still held the day's total down,
+         but nothing held down the burst, and the burst is what a bot looks
+         like. One outcome, one caller. */
       var src = list[i++];
       storeVideo(src).then(function (wasNew) {
-        if (!wasNew) { step(); return; }        // already held: no request was made
+        if (!wasNew) return 'now';              // already held: nothing was asked for
         spendOne();
-        return decodes(src).then(function (ok) {
-          if (!ok) {
-            /* Not a video. Throw it away rather than leave a sign that can
-               never play, and stop asking until the app is opened again. */
-            refused = true;
-            return videoCache().then(function (c) { return c.delete(src); });
-          }
-          showOffline();
+        return decodes(src).then(function (how) {
+          if (how === 'ok') { strikes = 0; showOffline(); return 'soon'; }
+          /* Thrown away either way. If those bytes are a refusal page, keeping
+             them means a card that never plays; if the check merely timed out,
+             one refetch later is the cheaper mistake. Either way it is missing
+             again, so a later run will offer it again. */
+          return videoCache().then(function (c) { return c.delete(src); })
+            .then(function () {
+              var last = strike(how === 'bad');
+              showOffline();
+              return last ? 'stop' : 'soon';
+            });
         });
-      }).then(function () {
-        setTimeout(step, trickleGap());
       }).catch(function () {
-        refused = true;
-        filling = false;
-        showOffline();
+        /* Something in the chain threw - a cache write, a quota, a fetch.
+           Worth noticing, not worth announcing a blockade over. */
+        return strike(true) ? 'stop' : 'soon';
+      }).then(function (next) {
+        if (next === 'stop') { filling = false; showOffline(); return; }
+        if (next === 'now') { step(); return; }
+        setTimeout(step, trickleGap());
       });
     }
     setTimeout(step, TRICKLE_WAIT);
@@ -1706,8 +1767,11 @@
     if (document.hidden || (screen && screen.hidden)) return;
 
     if (refused) {
-      store.textContent = 'Paused — signbsl is not serving videos just now. '
-        + 'It will try again later.';
+      /* What we know is that videos would not play. Why is beyond us: the
+         responses are opaque, so there is no status code to read and no
+         grounds for naming anyone. */
+      store.textContent = 'Paused — the last few videos would not play. '
+        + 'It will try again when you come back.';
       clear.hidden = false;
       return;
     }
@@ -1763,6 +1827,20 @@
       });
     });
   }
+
+  /* A pause used to last until the app was relaunched, which on a phone can
+     be days. Coming back to it is the natural moment to try again: enough
+     time has passed that a busy spell will have ended, and if we really are
+     being turned away the next three videos will say so and it pauses again
+     at no cost to anyone. */
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState !== 'visible' || !refused) return;
+    if (Date.now() - pausedAt < PAUSE_COOLDOWN) return;
+    refused = false;
+    strikes = 0;
+    showOffline();
+    if (settings.offline) fillBacklog();
+  });
 
   wireOffline();
   /* Resume on a restart, if it was left part way. Nothing is fetched when the
