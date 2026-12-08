@@ -9,7 +9,7 @@
   /* Shown in Settings, so it is possible to tell from the phone which build is
      running. Bump it when releasing, and tag the commit to match. The cache
      name in sw.js is a separate thing: that only tells the phone to refetch. */
-  var APP_VERSION = '1.21.0';
+  var APP_VERSION = '1.21.1';
 
   var FAV_KEY = 'signcards.favourites.v1';
   var SET_KEY = 'signcards.settings.v1';
@@ -1667,8 +1667,11 @@
   }
 
   function showOffline() {
-    var store = $('#offline-store'), clear = $('#btn-offline-clear');
-    if (!store) return;
+    /* The whole panel, not its button. Clearing lives down in "These change
+       your deck" now, and a panel with a heading and nothing under it would be
+       a puzzle for anyone who opened that section with nothing stored. */
+    var store = $('#offline-store'), clear = $('#offline-clear-panel');
+    if (!store || !clear) return;
 
     if (refused) {
       store.textContent = 'Paused — signbsl is not serving videos just now. '
