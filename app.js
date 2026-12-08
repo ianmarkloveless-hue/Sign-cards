@@ -9,7 +9,7 @@
   /* Shown in Settings, so it is possible to tell from the phone which build is
      running. Bump it when releasing, and tag the commit to match. The cache
      name in sw.js is a separate thing: that only tells the phone to refetch. */
-  var APP_VERSION = '1.20.2';
+  var APP_VERSION = '1.20.3';
 
   var FAV_KEY = 'signcards.favourites.v1';
   var SET_KEY = 'signcards.settings.v1';
@@ -566,7 +566,7 @@
     var video = made.video;
     /* Starred clips only. Watching the dictionary should not quietly fill the
        phone with signs that are not in the deck. */
-    video.addEventListener('ended', function () { if (favs[id]) keepAfterPlay(vid.u); });
+    keepWhenPlayed(video, vid.u, function () { return !!favs[id]; });
     wrap.appendChild(made.wrap);
 
     var bar = document.createElement('div');
@@ -1096,7 +1096,7 @@
       var made = makeVideo(card.u, autoplay);
       /* It has played, so the browser already holds it and keeping a copy
          costs almost nothing. Only deck cards reach here. */
-      made.video.addEventListener('ended', function () { keepAfterPlay(card.u); });
+      keepWhenPlayed(made.video, card.u);
       clip.appendChild(made.wrap);
       prompt.appendChild(clip);
     };
@@ -1557,11 +1557,37 @@
     }).catch(function () { return false; });
   }
 
-  /* Called when a deck video has finished playing. It just played, so it is
-     in the browser's own cache and this second fetch costs next to nothing. */
+  /* Called when a deck video has played. It just played, so it is in the
+     browser's own cache and this second fetch costs next to nothing. */
   function keepAfterPlay(u) {
     if (!settings.offline || !u || !window.caches) return;
     storeVideo(videoUrl(u));
+  }
+
+  /* Watch for a clip having played, and keep it.
+
+     This used to listen for `ended`, which never fired once. Every clip in
+     the app loops, so that the sign repeats while you look at it, and a
+     looping video does not end - the spec has it seek back to the start
+     instead. Both hooks were wired up, both read correctly, and neither had
+     ever run: the store filled from the hourly trickle alone. Measured on a
+     0.89s clip played for 2.5s - `ended` nought times looping against once
+     not looping, while `timeupdate` fired ten times either way.
+
+     So: playback position, which looping cannot hide. A second or so in, or
+     most of the way through a shorter clip, counts as watched - long enough
+     that a clip glanced at on the way somewhere else does not. Once per clip.
+
+     `allow` is asked at that moment rather than when the clip was built, so
+     starring something while it plays still keeps it. */
+  function keepWhenPlayed(v, u, allow) {
+    var kept = false;
+    v.addEventListener('timeupdate', function () {
+      if (kept) return;
+      if (v.currentTime < Math.min(1.2, (v.duration || 2) * 0.8)) return;
+      kept = true;
+      if (!allow || allow()) keepAfterPlay(u);
+    });
   }
 
   /* An opaque response cannot be read, so there is no status to check and a
