@@ -9,7 +9,7 @@
   /* Shown in Settings, so it is possible to tell from the phone which build is
      running. Bump it when releasing, and tag the commit to match. The cache
      name in sw.js is a separate thing: that only tells the phone to refetch. */
-  var APP_VERSION = '1.22.3';
+  var APP_VERSION = '1.22.4';
 
   var FAV_KEY = 'signcards.favourites.v1';
   var SET_KEY = 'signcards.settings.v1';
@@ -1550,7 +1550,13 @@
     saveSettings();
   }
 
-  function mb(n) { return (n / 1048576).toFixed(0) + ' MB'; }
+  /* Megabytes until they stop being readable. "36864 MB" is a number you
+     have to do arithmetic on before it means anything. */
+  function mb(n) {
+    var m = n / 1048576;
+    return m >= 1024 ? (m / 1024).toFixed(1) + ' GB' : m.toFixed(0) + ' MB';
+  }
+  var LOW_SPACE = 1073741824;   // a gigabyte: below this, say so
 
   function videoCache() {
     return window.caches ? caches.open(VIDEO_CACHE) : Promise.reject();
@@ -1692,15 +1698,25 @@
      differently in places. Comparing raw strings would mark a perfectly good
      video as a stray, delete it, and fetch it again next time - which is the
      one mistake worth going out of our way to avoid. */
+  /* The deck's videos, keyed the way the store keys them.
+
+     Shared by the sweep and by the count so that the two cannot disagree
+     about what "stored" means - which is the whole reason the panel once
+     read "1,225 of 1,205". */
+  function wantedKeys(list) {
+    var keys = Object.create(null);
+    list.forEach(function (u) {
+      try { keys[new Request(u).url] = true; } catch (e) { keys[u] = true; }
+    });
+    return keys;
+  }
+
   function tidyStrays(list) {
     /* An empty deck means every stored video is a stray, which is true but is
        not a tidy-up. Clearing the store is a deliberate thing with its own
        button. */
     if (!list.length) return Promise.resolve(0);
-    var want = Object.create(null);
-    list.forEach(function (u) {
-      try { want[new Request(u).url] = true; } catch (e) { want[u] = true; }
-    });
+    var want = wantedKeys(list);
     return videoCacheIfAny().then(function (c) {
       if (!c) return 0;
       return c.keys().then(function (reqs) {
@@ -1819,18 +1835,36 @@
     videoCacheIfAny().then(function (c) {
       return c ? c.keys() : [];
     }).then(function (reqs) {
-      var held = reqs.length, want = deckVideos().length;
+      /* How many of the deck's videos are stored - not how many videos are
+         stored. The old count was the latter while the sentence claimed the
+         former, so a store holding a clip the deck had dropped could read
+         "1,225 of 1,205". Counting the two halves the same way makes that
+         arithmetic impossible rather than merely unlikely. */
+      var list = deckVideos(), want = list.length;
+      var here = Object.create(null);
+      reqs.forEach(function (r) { here[r.url] = true; });
+      var held = 0, keys = wantedKeys(list), u;
+      for (u in keys) if (here[u]) held++;
+
+      /* The button clears the store, so it follows the store, not the deck.
+         A store holding nothing but strays still has something to clear. */
+      clear.hidden = !reqs.length;
+
       if (!held) {
         store.textContent = settings.offline ? 'Nothing stored yet.' : '';
-        clear.hidden = true;
         return;
       }
       var p = navigator.storage && navigator.storage.estimate
         ? navigator.storage.estimate() : Promise.resolve(null);
       return p.then(function (q) {
-        var line = held.toLocaleString() + ' of ' + want.toLocaleString() + ' videos stored'
-          + (q && q.usage ? ', using ' + mb(q.usage) + ' of the '
-             + mb(q.quota || 0) + ' available' : '') + '.';
+        var used = q && q.usage ? q.usage : 0;
+        var size = used ? ', ' + mb(used) : '';
+        var line = held >= want
+          ? 'All ' + want.toLocaleString() + ' videos stored' + size
+            + '. The whole deck plays offline.'
+          : held.toLocaleString() + ' of ' + want.toLocaleString()
+            + ' videos stored' + size + '.';
+
         if (settings.offline && held < want) {
           var b = trickleBudget();
           line += b.left
@@ -1838,8 +1872,26 @@
             : ' That is this hour’s allowance — more in '
               + Math.max(1, Math.round(b.resetIn / 60000)) + ' minutes.';
         }
+
+        /* Free space, but only when it is worth knowing.
+
+           It used to be printed every time - "of the 36864 MB available" -
+           which is a number nobody can act on and which buried the one case
+           that matters at the end of a long sentence. So: say it when the
+           phone is genuinely short, or when finishing the deck would take a
+           good part of what is left. The second is the useful one, because
+           it can warn before a run fills the phone rather than after.
+
+           The average is drawn from everything stored, dictionary included,
+           so it runs a little high. That errs towards warning early, which
+           is the right way to be wrong here. */
+        var free = q && q.quota ? q.quota - used : 0;
+        var togo = (want - held) * (held ? used / held : 0);
+        if (free && (free < LOW_SPACE || (togo && free < togo * 2))) {
+          line += ' Only ' + mb(free) + ' free on this phone.';
+        }
+
         store.textContent = line;
-        clear.hidden = false;
       });
     }).catch(function () { store.textContent = ''; });
   }
