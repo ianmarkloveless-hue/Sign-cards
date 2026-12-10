@@ -9,7 +9,7 @@
   /* Shown in Settings, so it is possible to tell from the phone which build is
      running. Bump it when releasing, and tag the commit to match. The cache
      name in sw.js is a separate thing: that only tells the phone to refetch. */
-  var APP_VERSION = '1.22.1';
+  var APP_VERSION = '1.22.2';
 
   var FAV_KEY = 'signcards.favourites.v1';
   var SET_KEY = 'signcards.settings.v1';
@@ -1679,6 +1679,38 @@
     return true;
   }
 
+  /* Videos the deck no longer points at.
+
+     A clip stays in the store after its card is dropped, or after the card is
+     pointed at a different clip. Nothing ever noticed. By the time the deck
+     was full there were twenty of these, so the panel read "1,225 of 1,205"
+     and looked broken - the two halves were counting different things, every
+     stored video against only the ones the deck wants.
+
+     Matching is done on a Request's url rather than on our own strings,
+     because that is what the store keyed them under and it normalises
+     differently in places. Comparing raw strings would mark a perfectly good
+     video as a stray, delete it, and fetch it again next time - which is the
+     one mistake worth going out of our way to avoid. */
+  function tidyStrays(list) {
+    /* An empty deck means every stored video is a stray, which is true but is
+       not a tidy-up. Clearing the store is a deliberate thing with its own
+       button. */
+    if (!list.length) return Promise.resolve(0);
+    var want = Object.create(null);
+    list.forEach(function (u) {
+      try { want[new Request(u).url] = true; } catch (e) { want[u] = true; }
+    });
+    return videoCacheIfAny().then(function (c) {
+      if (!c) return 0;
+      return c.keys().then(function (reqs) {
+        var strays = reqs.filter(function (r) { return !want[r.url]; });
+        return Promise.all(strays.map(function (r) { return c.delete(r); }))
+          .then(function () { return strays.length; });
+      });
+    }).catch(function () { return 0; });
+  }
+
   function fillBacklog() {
     if (filling || refused) return;
     filling = true; stopFill = false;
@@ -1687,6 +1719,12 @@
     function step() {
       if (stopFill || refused || i >= list.length) {
         filling = false;
+        /* Only at the far end of a complete pass. A run that was stopped or
+           paused has not looked at the whole deck, and tidying on a partial
+           view of it is how you delete something you wanted. */
+        if (!stopFill && !refused && i >= list.length) {
+          tidyStrays(list).then(function (n) { if (n) showOffline(); });
+        }
         showOffline();
         return;
       }
