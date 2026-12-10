@@ -8,7 +8,7 @@
    a shard at a time, over mobile data. They are now kept apart and only the
    one that actually changed is discarded. */
 
-var VERSION = 'signcards-v72';        // the app; bump on every release
+var VERSION = 'signcards-v73';        // the app; bump on every release
 var DATA = 'signcards-data-v1';       // the dictionary; bump only when data/ is rebuilt
 /* Signs kept for offline practice. Its own name for the same reason the
    dictionary has one: this is a hundred and forty megabytes the user waited
@@ -106,11 +106,25 @@ self.addEventListener('fetch', function (e) {
 
   var url = new URL(req.url);
 
-  /* A sign, from the host the dictionary's videos live on. Served from the
-     store when it is there and left to the network when it is not: these are
-     opaque responses, so there is no way to tell a good one from an error
-     page, and refetching on a miss is the only honest fallback. */
-  if (url.hostname === 'media.signbsl.com') {
+  /* A sign. Served from the store when it is there and left to the network
+     when it is not: these are opaque responses, so there is no way to tell a
+     good one from an error page, and refetching on a miss is the only honest
+     fallback.
+
+     Two hosts, because a sign can come from two places. This read only
+     signbsl, so a class clip was fetched and stored like any other and then
+     never once served back - the worker declined it as ordinary cross-origin
+     traffic and sent it to the network every time. Stored, paid for, and
+     dead weight: those cards were the only ones in the deck that would not
+     play on a train.
+
+     Named hosts rather than "anything cross-origin that happens to be in the
+     store". The rest of the cross-origin traffic here is the Firebase SDK,
+     its sign-in and its long-polling, and a worker that puts itself in front
+     of a streaming request has several ways to go wrong and nothing to
+     gain. */
+  if (url.hostname === 'media.signbsl.com'
+      || url.hostname === 'firebasestorage.googleapis.com') {
     e.respondWith(
       caches.open(VIDEO).then(function (c) {
         return c.match(req).then(function (hit) { return hit || fetch(req); });
